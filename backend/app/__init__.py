@@ -1,0 +1,1 @@
+"""Musdaa inventory backend."""

@@ -1,0 +1,5 @@
+Generic multi-database Alembic environment.
+
+Migrations are executed explicitly by the dedicated migration service or command.
+The backend application must not run migrations at startup.
+

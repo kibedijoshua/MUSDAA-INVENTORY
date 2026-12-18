@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
+    entrypoint: ["/usr/local/bin/stage1a-entrypoint.sh"]
+    environment:
+      APP_ENV: ${APP_ENV:?APP_ENV is required}
+      POSTGRES_DB: ${POSTGRES_DB:-musdaa}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+      MIGRATION_DATABASE_USER: ${MIGRATION_DATABASE_USER:-musdaa_migrate}
+      MIGRATION_DATABASE_PASSWORD: ${MIGRATION_DATABASE_PASSWORD:?MIGRATION_DATABASE_PASSWORD is required}
+      RUNTIME_DATABASE_USER: ${RUNTIME_DATABASE_USER:-musdaa_runtime}
+      RUNTIME_DATABASE_PASSWORD: ${RUNTIME_DATABASE_PASSWORD:?RUNTIME_DATABASE_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./docker/postgres/entrypoint_guard.sh:/usr/local/bin/stage1a-entrypoint.sh:ro
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-musdaa}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      DATABASE_URL: postgresql+psycopg://${MIGRATION_DATABASE_USER:-musdaa_migrate}:${MIGRATION_DATABASE_PASSWORD}@postgres:5432/${POSTGRES_DB:-musdaa}
+      RUNTIME_DATABASE_USER: ${RUNTIME_DATABASE_USER:-musdaa_runtime}
+      APP_ENV: ${APP_ENV:?APP_ENV is required}
+      POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+      MIGRATION_DATABASE_PASSWORD: ${MIGRATION_DATABASE_PASSWORD:?MIGRATION_DATABASE_PASSWORD is required}
+      RUNTIME_DATABASE_PASSWORD: ${RUNTIME_DATABASE_PASSWORD:?RUNTIME_DATABASE_PASSWORD is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      [
+        "sh",
+        "-c",
+        "python scripts/check_production_config.py && alembic upgrade head",
+      ]
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      DATABASE_URL: postgresql+psycopg://${RUNTIME_DATABASE_USER:-musdaa_runtime}:${RUNTIME_DATABASE_PASSWORD}@postgres:5432/${POSTGRES_DB:-musdaa}
+      APP_ENV: ${APP_ENV:?APP_ENV is required}
+      RUNTIME_DATABASE_PASSWORD: ${RUNTIME_DATABASE_PASSWORD:?RUNTIME_DATABASE_PASSWORD is required}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:5173}
+      MIGRATION_REQUIRES_SUCCESS: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8000/health/ready\", timeout=2)'"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    environment:
+      VITE_API_BASE_URL: ${FRONTEND_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "5173:5173"
+
+volumes:
+  postgres_data:
